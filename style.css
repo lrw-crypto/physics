@@ -19,6 +19,8 @@ button, select, summary { cursor: pointer; }
 button:disabled { cursor: default; opacity: .55; }
 a { color: inherit; }
 :focus-visible { outline: 3px solid #119d7e; outline-offset: 3px; }
+h1[tabindex="-1"]:focus-visible { outline: none; }
+.keep { white-space: nowrap; }
 [hidden] { display: none !important; }
 .sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .skip:focus { position: fixed; top: 8px; left: 8px; z-index: 5; padding: 8px 14px; background: white; }
@@ -91,7 +93,7 @@ progress::-moz-progress-bar { background: #0b886d; }
 .context { padding: 12px; border-left: 3px solid #9ac9bc; background: #f3f8f6; white-space: pre-line; margin-bottom: 14px; }
 .options { display: grid; gap: 9px; }
 .option { display: flex; align-items: center; min-height: 53px; gap: 13px; width: 100%; border: 1px solid #cddfd9; border-radius: 10px; background: #fff; color: var(--ink); text-align: left; padding: 9px 13px; }
-.option:has(input:checked) { background: #e8f7ef; border-color: #168970; }
+.option:has(input:checked):not(.right, .miss) { background: #e8f7ef; border-color: #168970; }
 .option.right { background: #e5f6eb; border-color: #2b906f; }
 .option.miss { background: #fff1f0; border-color: #c87570; }
 .option .letter { font-weight: 800; color: var(--accent); }
@@ -106,17 +108,22 @@ progress::-moz-progress-bar { background: #0b886d; }
 .feedback h3 { margin: 0 0 6px; }
 .feedback h4 { margin: 12px 0 4px; font-size: 1rem; }
 .explain { white-space: pre-line; overflow-wrap: anywhere; }
+.figure-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(46%, 230px), 1fr)); gap: 4px 16px; }
+.figure-row .figure { max-width: 100%; max-height: 190px; }
 .solution .sol-head { margin: 14px 0 4px; font-weight: 800; color: var(--accent); }
 .solution .sol-head:first-child { margin-top: 2px; }
 .solution .sol-text + .sol-text { margin-top: 6px; }
 .solution .figure { max-height: 340px; }
+.solution .figure, .prompt .figure, .context .figure { cursor: zoom-in; }
 .table-wrap { overflow-x: auto; margin: 6px 0 10px; }
 .sol-table { border-collapse: collapse; width: 100%; background: var(--paper); font-size: .95rem; white-space: normal; }
 .sol-table th, .sol-table td { border: 1px solid #cfe0db; padding: 6px 9px; text-align: left; vertical-align: top; }
-.sol-table th { background: #e3f1ec; font-weight: 750; white-space: nowrap; }
+.sol-table th { background: #e3f1ec; font-weight: 750; }
+.sol-table th.short { white-space: nowrap; }
 .sol-table td.ok { color: var(--accent); font-weight: 750; white-space: nowrap; }
 .sol-table td.ng { color: var(--bad); font-weight: 750; white-space: nowrap; }
-.sol-table tr.answer-row td { background: #e9f7ef; }
+.sol-table tr.answer-row td { background: #d5efe2; }
+.sol-table tr.answer-row td:first-child { box-shadow: inset 4px 0 0 var(--accent); font-weight: 700; }
 .book-ref { color: var(--accent); font-weight: 650; text-underline-offset: .18em; white-space: nowrap; }
 .textbook-guide { border-top: 1px solid var(--line); margin-top: 12px; }
 .textbook-guide p { margin: 0 0 7px; }
@@ -136,8 +143,22 @@ math mtext { white-space: pre; }
 .footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 30px; padding: 18px 0 25px; color: var(--muted); font-size: .85rem; }
 .loading { padding: 20px 0; }
 #printout { display: none; }
+.page-dialog { width: 100%; max-width: 960px; height: 100%; max-height: 100%; margin: auto; padding: 0; border: 0; background: var(--dark); }
+.page-dialog[open] { display: flex; flex-direction: column; }
+.page-dialog .btn { border-radius: 0; min-height: 48px; }
+.figure-zoom { flex: 1; overflow: auto; background: #fff; }
+.figure-zoom img { display: block; width: max(100%, 760px); height: auto; padding: 12px; }
+.page-dialog iframe { flex: 1; width: 100%; border: 0; background: var(--body); }
 @media (max-width: 760px) {
-  .frame { width: min(100% - 30px, 1120px); }
+  .frame { width: min(100% - 20px, 1120px); }
+  .page.panel { padding: 15px 13px; }
+  .wrong-item .detail { padding-left: 0; }
+  .feedback { padding: 13px 11px; }
+  .sol-table { font-size: .9rem; }
+  .sol-table th, .sol-table td { padding: 5px 6px; overflow-wrap: break-word; }
+  .sol-table .book-ref { white-space: normal; }
+  .wide-table { font-size: .82rem; }
+  .wide-table th, .wide-table td { padding: 5px 4px; }
   .workspace { grid-template-columns: 1fr; gap: 13px; }
   .sidebar { display: none; }
   .field.mobile-chapter { display: grid; margin-bottom: 13px; }
@@ -146,6 +167,18 @@ math mtext { white-space: pre; }
   .nav { padding: 6px 8px; }
   .nav.account { margin-left: 1px; max-width: 115px; }
   .filter-grid { grid-template-columns: 1fr 1fr; }
+}
+/* On a phone each option becomes a block: option and verdict on top, the reason below at full width. */
+@media (max-width: 620px) {
+  .option-table, .option-table tbody { display: block; }
+  .option-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .option-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border: 1px solid #cfe0db; }
+  .option-table tr + tr { border-top: 0; }
+  .option-table td { border: 0; padding: 7px 9px 3px; font-size: .95rem; }
+  .option-table td:first-child { font-weight: 700; }
+  .option-table td:nth-child(3) { grid-column: 1 / -1; padding: 1px 9px 9px; }
+  .option-table tr.answer-row { background: #d5efe2; box-shadow: inset 4px 0 0 var(--accent); }
+  .option-table tr.answer-row td { background: none; box-shadow: none; }
 }
 @media (max-width: 380px) {
   .filter-grid { grid-template-columns: 1fr; }
@@ -161,6 +194,7 @@ math mtext { white-space: pre; }
   #printout .prompt { font-size: 11pt; font-weight: 500; margin-block: 3pt; }
   #printout .figure { max-height: 50mm; }
   #printout .sol-table { font-size: 9pt; }
+  #printout .sol-table th, #printout .answer-row td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   #printout .sol-table th, #printout .sol-table td { padding: 2pt 4pt; }
   #printout .print-item:has(.solution) { break-inside: auto; }
   #printout .context, #printout .feedback { background: transparent; padding: 5pt; }

@@ -35,6 +35,13 @@ const current = () => location.hash.slice(1) || 'units';
 const bySection = id => state.chapters.flatMap(c => c.sections).find(s => s.id === id);
 const sectionLabel = id => id + ' ' + bySection(id)?.name;
 const textbookFile = chapter => `assets/textbook/chapter-${chapter}.pdf`;
+// Phones and tablets ignore "#page=" in links to a PDF, so they get the page in book.html instead.
+const handheld = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+function textbookPage(chapterId, page, viewer = handheld) {
+  const offset = state.chapters.find(c => c.id === chapterId)?.textbookOffset;
+  if (!Number.isInteger(offset)) return '';
+  return viewer ? `book.html#${page}` : `${textbookFile(chapterId)}#page=${page + offset}`;
+}
 const wrong = () => [...state.bank, ...state.archivedQuestions].filter(q => (state.records[q.id]?.wrong || 0) > 0);
 const recordCount = () => Object.values(state.records).reduce((totals, item) =>
   ({ right: totals.right + item.correct, wrong: totals.wrong + item.wrong }), { right: 0, wrong: 0 });
@@ -161,22 +168,68 @@ function updateNav() {
   nav.innerHTML = links.map(([id, label, active]) =>
     `<a class="nav ${active ? 'active' : ''} ${id === 'account' ? 'account' : ''}" href="#${id}" ${active ? 'aria-current="page"' : ''}>${escaped(label)}</a>`).join('');
 }
-function math(source) {
-  if (!window.katex) return escaped(source);
-  try { return window.katex.renderToString(source, { output: 'mathml', strict: 'ignore', throwOnError: true }); }
-  catch { return escaped(source); }
+// A browser never wraps inside <math>. A long formula is therefore cut into pieces before its relation
+// signs, or before + − × when a piece is still long, and each piece may start a new line on a phone.
+const relations = new Set('=≈≠≤≥<>→⇒∝');
+const operators = new Set('+−×÷⋅');
+function breadth(node) {
+  if (!node.children.length) return [...node.textContent.trim()].reduce((sum, c) => sum + (c > '\u2e7f' ? 2 : 1), 0);
+  const parts = [...node.children].filter(child => child.localName !== 'annotation').map(breadth);
+  return node.localName === 'mfrac' ? Math.max(...parts) : parts.reduce((sum, part) => sum + part, 0);
+}
+function mathPieces(html) {
+  const holder = document.createElement('template');
+  holder.innerHTML = html;
+  const row = holder.content.querySelector('semantics > mrow');
+  if (!row || breadth(row) < 15) return [html];
+  const pieces = [[]];
+  let size = 0;
+  for (const node of [...row.children]) {
+    const sign = node.localName === 'mo' ? node.textContent : '';
+    const last = pieces[pieces.length - 1];
+    if (last.length && (relations.has(sign) || (operators.has(sign) && size > 11))) {
+      node.setAttribute('form', 'infix');
+      pieces.push([]);
+      size = 0;
+    }
+    pieces[pieces.length - 1].push(node);
+    size += breadth(node);
+  }
+  return pieces.map(nodes => `<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow>${nodes.map(node => node.outerHTML).join('')}</mrow></math>`);
+}
+// `before` and `after` are punctuation marks that stay on the line of the formula they touch.
+function math(source, before = '', after = '') {
+  if (!window.katex) return escaped(before + source + after);
+  let html;
+  try { html = window.katex.renderToString(source, { output: 'mathml', strict: 'ignore', throwOnError: true }); }
+  catch { return escaped(before + source + after); }
+  const pieces = mathPieces(html);
+  const keep = (text, open, close) => open || close ? `<span class="keep">${escaped(open)}${text}${escaped(close)}</span>` : text;
+  return pieces.map((piece, index) => keep(piece, index ? '' : before, index === pieces.length - 1 ? after : '')).join('<wbr>');
+}
+function bookLink(chunk, viewer) {
+  const [, id, first, last] = chunk.match(/^\{\{book:(\d+):(\d+)(?:-(\d+))?\}\}$/);
+  return { label: last ? `課本第 ${first}–${last} 頁` : `課本第 ${first} 頁`, href: textbookPage(id, Number(first), viewer) };
 }
 function bookRef(chunk) {
-  const [, id, first, last] = chunk.match(/^\{\{book:(\d+):(\d+)(?:-(\d+))?\}\}$/);
-  const chapter = state.chapters.find(c => c.id === id);
-  const label = last ? `課本第 ${first}–${last} 頁` : `課本第 ${first} 頁`;
-  if (!Number.isInteger(chapter?.textbookOffset)) return escaped(label);
-  const href = `${textbookFile(id)}#page=${Number(first) + chapter.textbookOffset}`;
+  const { label, href } = bookLink(chunk);
+  if (!href) return escaped(label);
   return `<a class="book-ref" href="${escaped(href)}" target="_blank" rel="noopener">${escaped(label)}</a>`;
 }
+const closing = /^[，。、；：？！）」』】〉》％,.;:?!)\]]+/;
+const opening = /[（「『【〈《([]+$/;
 function rich(value) {
-  return String(value ?? '').split(/(⟪[\s\S]*?⟫|\{\{(?:img:[^{}]+|blank:\d+|book:\d+:\d+(?:-\d+)?)\}\}|⟦[_^!][^⟧]+⟧)/g).map(chunk => {
-    if (chunk.startsWith('⟪')) return math(chunk.slice(1, -1));
+  const chunks = String(value ?? '').split(/(⟪[\s\S]*?⟫|\{\{(?:img:[^{}]+|blank:\d+|book:\d+:\d+(?:-\d+)?)\}\}|⟦[_^!][^⟧]+⟧)/g);
+  return chunks.map((chunk, index) => {
+    if (chunk.startsWith('⟪')) {
+      const before = chunks[index - 1].match(opening)?.[0] ?? '';
+      const after = chunks[index + 1].match(closing)?.[0] ?? '';
+      return math(chunk.slice(1, -1), before, after);
+    }
+    if (index % 2 === 0) {
+      if (chunks[index - 1]?.startsWith('⟪')) chunk = chunk.replace(closing, '');
+      if (chunks[index + 1]?.startsWith('⟪')) chunk = chunk.replace(opening, '');
+    }
     if (chunk.startsWith('{{book:')) return bookRef(chunk);
     if (chunk.startsWith('{{img:')) {
       const img = chunk.slice(6, -2);
@@ -190,7 +243,7 @@ function rich(value) {
       return `<${tag}>${escaped(chunk.slice(2, -1))}</${tag}>`;
     }
     return escaped(chunk);
-  }).join('');
+  }).join('').replace(/(?:<img class="figure"[^>]*>\s*){2,}/g, row => `<span class="figure-row">${row}</span>`);
 }
 // Worked solutions are plain text with three block forms: 【heading】 lines,
 // pipe tables (| a | b |, second row |---|---|), and ordinary text lines.
@@ -233,7 +286,8 @@ function richSolution(value) {
     if (block.kind === 'head') return `<div class="sol-head">${escaped(block.text)}</div>`;
     if (block.kind === 'text') return `<div class="sol-text">${rich(block.text)}</div>`;
     const row = cells => cells.map(cell => `<td${verdictClass(cell)}>${rich(cell)}</td>`).join('');
-    return `<div class="table-wrap"><table class="sol-table"><thead><tr>${block.head.map(cell => `<th>${rich(cell)}</th>`).join('')}</tr></thead>` +
+    const kind = block.head[0] === '選項' && block.head.at(-1) === '理由' ? ' option-table' : block.head.length > 3 ? ' wide-table' : '';
+    return `<div class="table-wrap"><table class="sol-table${kind}"><thead><tr>${block.head.map(cell => `<th${cell.length < 5 ? ' class="short"' : ''}>${rich(cell)}</th>`).join('')}</tr></thead>` +
       `<tbody>${block.body.map(cells => `<tr${cells.some(cell => cell.includes('（答案）')) ? ' class="answer-row"' : ''}>${row(cells)}</tr>`).join('')}</tbody></table></div>`;
   }).join('');
 }
@@ -246,6 +300,11 @@ function sourceLabel(question) {
   if (question.source === 'quiz') return `補充測驗卷第 ${question.unit.split('-')[0]} 回`;
   const category = question.publisherRefs?.[0]?.category;
   return publisherSources[category] ?? sources[question.source];
+}
+// Most labels already begin with their source, so it is not repeated.
+function fullLabel(question) {
+  const source = sourceLabel(question);
+  return question.label.startsWith(source) ? question.label : `${source}・${question.label}`;
 }
 function availableSources(chapter) {
   const prefix = chapter + '-';
@@ -346,7 +405,7 @@ function answerHTML(q) {
   if (q.type === 'f') return q.answer.map((a, i) => `(${i + 1}) ${rich(a)}`).join('　');
   return rich(q.answer || '見下方詳解。');
 }
-function textbookGuide(q) {
+function textbookGuide(q, viewer) {
   const topic = state.textbookTopics[q.textbook?.topic];
   if (!topic) return null;
   const makeLink = (unit, [first, last = first], label) => {
@@ -355,7 +414,7 @@ function textbookGuide(q) {
     const printedPages = first === last ? first : `${first}–${last}`;
     const filePages = first === last ? filePage : `${filePage}–${last + chapter.textbookOffset}`;
     return {
-      href: `${textbookFile(chapter.id)}#page=${filePage}`,
+      href: textbookPage(chapter.id, first, viewer),
       text: `${label}｜課本第 ${printedPages} 頁（PDF 第 ${filePages} 頁）`
     };
   };
@@ -373,7 +432,7 @@ function solution(q, submission) {
     ${q.type !== 'w' || q.answer ? `<div><strong>答案</strong>　${answerHTML(q)}</div>` : ''}
     <h4>詳解</h4>
     <div class="explain solution">${richSolution(q.workedExplanation ?? q.explanation)}</div>
-    ${guide ? `<div class="textbook-guide"><h4>解題觀念與課本頁碼</h4>
+    ${guide ? `<div class="textbook-guide"><h4>課本重點與頁碼</h4>
     <p class="explain">${rich(guide.explanation)}</p>
     <ul class="textbook-refs">${guide.links.map(link => `<li><a class="textbook-link" href="${escaped(link.href)}" target="_blank" rel="noopener">${escaped(link.text)}</a></li>`).join('')}</ul></div>` : ''}
   </section>`;
@@ -395,7 +454,7 @@ function practiceView(focus) {
   draw(`<section class="page reading panel">
     <div class="progress-top"><span class="tag">${escaped(sectionLabel(q.unit))}</span><span class="count-line">第 ${index + 1}／${items.length} 題</span></div>
     <progress value="${index + 1}" max="${items.length}" aria-label="練習進度"></progress>
-    <div class="meta">${escaped(sourceLabel(q))} · ${escaped(q.label)} · ${types[q.type]}</div>
+    <div class="meta">${escaped(fullLabel(q))} · ${types[q.type]}</div>
     ${context(q)}
     <h1 class="prompt" tabindex="-1">${rich(q.prompt)}</h1>
     <form id="answer-form">${entry(q, response)}</form>
@@ -617,53 +676,11 @@ function loadScript(src) {
     document.head.append(script);
   });
 }
-function imageData(file) {
-  return fetch('assets/figures/' + file).then(response => {
-    if (!response.ok) throw new Error('figure');
-    return response.blob();
-  }).then(blob => new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  }));
-}
-async function pdfBlocks(content, options = {}) {
-  const blocks = await Promise.all(String(content).split(/(\{\{img:[^{}]+\}\})/g).map(async part => {
-    if (part.startsWith('{{img:')) return { image: await imageData(part.slice(6, -2)), fit: [440, options.figureHeight || 156], margin: [0, 4, 0, 4] };
-    const text = textual(part).trim();
-    return text ? { text, margin: [0, 2, 0, 2] } : null;
-  }));
-  return blocks.filter(Boolean);
-}
-async function pdfSolution(content) {
-  const out = [];
-  for (const block of solutionBlocks(content)) {
-    if (block.kind === 'head') out.push({ text: block.text, color: '#086b58', margin: [0, 6, 0, 2] });
-    else if (block.kind === 'text') out.push(...await pdfBlocks(block.text));
-    else {
-      const columns = block.head.length;
-      const cell = (value, header) => {
-        const text = textual(value.replace(/\{\{img:[^{}]+\}\}/g, '（見圖）')).trim();
-        const color = header ? '#103d35' : value.startsWith('○') ? '#086b58' : value.startsWith('×') ? '#a12f32' : undefined;
-        return { text, ...(color ? { color } : {}), ...(header ? { fillColor: '#e8f2ef' } : {}) };
-      };
-      const body = [block.head.map(value => cell(value, true)),
-        ...block.body.map(cells => Array.from({ length: columns }, (_, i) => cell(cells[i] ?? '', false)))];
-      out.push({
-        table: { headerRows: 1, widths: Array.from({ length: columns }, (_, i) => columns <= 3 && i < columns - 1 ? 'auto' : '*'), body },
-        layout: { hLineColor: () => '#cfe0db', vLineColor: () => '#cfe0db', paddingTop: () => 3, paddingBottom: () => 3 },
-        fontSize: 9.5, margin: [0, 3, 0, 5]
-      });
-    }
-  }
-  return out;
-}
 async function printBook(items, includeSolutions) {
   const area = document.createElement('section');
   area.id = 'printout';
   area.innerHTML = `<h1>物理 B 上 錯題本</h1><p>${items.length} 題 · ${new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei' }).format(new Date())}</p>` +
-    items.map((q, i) => `<article class="print-item"><h2>${i + 1}. ${escaped(sectionLabel(q.unit))}　${escaped(sourceLabel(q))}・${escaped(q.label)}</h2>
+    items.map((q, i) => `<article class="print-item"><h2>${i + 1}. ${escaped(sectionLabel(q.unit))}　${escaped(fullLabel(q))}</h2>
       ${context(q)}<div class="prompt">${rich(q.prompt)}</div>${q.options ? `<div class="static-options">${optionsHTML(q, { staticOnly: true })}</div>` : ''}${includeSolutions ? solution(q) : '<div class="worksheet-space"></div>'}</article>`).join('');
   document.querySelector('#printout')?.remove();
   document.body.append(area);
@@ -682,48 +699,16 @@ async function downloadBook() {
     pdfLibrary ||= loadScript('assets/vendor/pdfmake.min.js');
     await pdfLibrary;
     if (!window.pdfMake) throw new Error('pdf library');
-    const font = 'assets/vendor/PhysicsTC.otf';
-    window.pdfMake.addFonts({ Physics: { normal: new URL(font, location.href).href } });
-    const content = [
-      { text: '物理 B 上　錯題本', fontSize: 23, color: '#103d35' },
-      { text: `${items.length} 題　·　${new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei' }).format(new Date())}`, color: '#52676a', margin: [0, 3, 0, 15] }
-    ];
-    for (const [index, q] of items.entries()) {
-      const stack = [
-        { text: `${index + 1}. ${sectionLabel(q.unit)}　${sourceLabel(q)} · ${q.label}`, color: '#086b58', margin: [0, 0, 0, 4] }
-      ];
-      if (q.context) stack.push(...await pdfBlocks(q.context));
-      stack.push(...await pdfBlocks(q.prompt));
-      for (const [idx, option] of (q.options || []).entries()) {
-        stack.push(...await pdfBlocks(`(${letters[idx]}) ${option}`, { figureHeight: 77 }));
-      }
-      if (includeSolutions) {
-        const answer = q.type === 'c' ? q.answer : q.type === 'f' ? q.answer.map((v, i) => `(${i + 1}) ${v}`).join('；') : q.answer;
-        if (answer) stack.push(...await pdfBlocks('答案　' + answer));
-        stack.push({ text: '詳解', color: '#086b58', margin: [0, 4, 0, 0] });
-        stack.push(...await pdfSolution(q.workedExplanation ?? q.explanation));
-        const guide = textbookGuide(q);
-        if (guide) {
-          stack.push(...await pdfBlocks('解題觀念　' + guide.explanation));
-          for (const link of guide.links) {
-            stack.push({ text: link.text, link: new URL(link.href, location.href).href,
-              color: '#086b58', decoration: 'underline', margin: [0, 2, 0, 3] });
-          }
-        }
-      } else {
-        stack.push({ text: '作答　________________________________________', color: '#52676a', margin: [0, 5, 0, 0] });
-      }
-      content.push({ stack, unbreakable: !includeSolutions, margin: [0, 0, 0, 13] });
-    }
-    const doc = window.pdfMake.createPdf({
-      pageSize: 'A4', pageMargins: [44, 42, 44, 46],
-      defaultStyle: { font: 'Physics', fontSize: 10.5, lineHeight: 1.2 },
-      footer: (page, total) => ({ text: `${page} / ${total}`, alignment: 'center', fontSize: 9, color: '#52676a', margin: [0, 15, 0, 0] }),
-      content
-    });
-    const pdf = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('pdf timeout')), 25000);
-      doc.getBlob(blob => { clearTimeout(timeout); resolve(blob); });
+    const { makeBook } = await import('./pdf.js');
+    const absolute = href => href && new URL(href, location.href).href;
+    const pdf = await makeBook(items, {
+      includeSolutions, solutionBlocks,
+      fontUrl: absolute('assets/vendor/PhysicsTC.otf'),
+      heading: q => `${sectionLabel(q.unit)}　${fullLabel(q)}`,
+      // A PDF may be read on any device, so its links always lead to the page viewer.
+      bookLink: chunk => { const link = bookLink(chunk, true); return { ...link, href: absolute(link.href) }; },
+      guide: q => { const guide = textbookGuide(q, true); return guide && { ...guide, links: guide.links.map(link => ({ ...link, href: absolute(link.href) })) }; },
+      progress: done => { notice.textContent = `正在製作 A4 PDF…（${done}／${items.length} 題）`; }
     });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(pdf);
@@ -731,7 +716,8 @@ async function downloadBook() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     notice.textContent = 'A4 PDF 已產生。';
-  } catch {
+  } catch (error) {
+    console.error(error);
     pdfLibrary = null;
     notice.textContent = '下載暫時無法使用，已開啟 A4 列印畫面。';
     await printBook(items, includeSolutions);
@@ -779,7 +765,27 @@ app.addEventListener('submit', event => {
   if (event.target.id === 'answer-form') submitAnswer(event.target);
   if (event.target.id === 'account-form') void submitAccount(event.target);
 });
+// Show a textbook page or a large figure on top of the question; the practice in progress is not lost.
+function overlay(label, content) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'page-dialog';
+  dialog.setAttribute('aria-label', label);
+  dialog.innerHTML = `<button type="button" class="btn primary">關閉，回到題目</button>${content}`;
+  dialog.querySelector('button').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
 app.addEventListener('click', event => {
+  if (typeof HTMLDialogElement === 'function') {
+    const page = event.target.closest('a[href^="book.html#"]');
+    if (page) {
+      event.preventDefault();
+      return overlay('課本頁面', `<iframe src="${escaped(page.getAttribute('href'))}" title="課本頁面"></iframe>`);
+    }
+    const figure = event.target.closest('.solution .figure, .prompt .figure, .context .figure');
+    if (figure) return overlay('放大的圖', `<div class="figure-zoom"><img src="${escaped(figure.getAttribute('src'))}" alt="${escaped(figure.alt)}"></div>`);
+  }
   const chapter = event.target.closest('[data-chapter]');
   if (chapter) return setChapter(chapter.dataset.chapter);
   const button = event.target.closest('[data-action]');
@@ -830,7 +836,7 @@ app.addEventListener('click', event => {
     case 'register-mode': state.loginMode = action.split('-')[0]; accountView(false); break;
   }
 });
-window.addEventListener('hashchange', () => render(true));
+window.addEventListener('hashchange', () => { document.querySelector('.page-dialog')?.close(); render(true); });
 window.addEventListener('online', () => { if (state.account) void sync(); });
 window.addEventListener('storage', event => {
   const name = state.account?.name || '@guest';

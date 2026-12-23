@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>課本頁面｜物理 B 上</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .book-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--dark); color: #f0faf7; }
+    .book-bar strong { text-align: center; line-height: 1.3; }
+    .book-bar small { display: block; font-weight: 500; color: #bcd6cf; }
+    .book-bar .btn { min-height: 40px; padding: 6px 12px; white-space: nowrap; }
+    .book-sheet { overflow-x: auto; text-align: center; }
+    .book-sheet img { display: block; width: min(100%, 900px); height: auto; margin: 0 auto; background: #fff; }
+    .book-sheet.large img { width: 200%; max-width: none; margin: 0; }
+    .book-links { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; padding: 14px 12px 28px; }
+  </style>
+</head>
+<body>
+  <header class="book-bar">
+    <button type="button" class="btn" data-step="-1">‹ 上一頁</button>
+    <strong id="book-title" aria-live="polite"></strong>
+    <button type="button" class="btn" data-step="1">下一頁 ›</button>
+  </header>
+  <main class="book-sheet"><img id="book-page" alt=""></main>
+  <nav class="book-links" aria-label="課本功能">
+    <button type="button" class="btn" id="book-size">放大</button>
+    <a class="btn" id="book-pdf" target="_blank" rel="noopener"></a>
+  </nav>
+  <script>
+    // One textbook page at a time, addressed by its printed page number: book.html#36.
+    // Phones ignore "#page=" in links to a PDF, so the solutions open this viewer there.
+    const chapters = [ // name, first and last printed page, printed page + offset = page of the chapter PDF
+      ['緒論', 1, 19, 10], ['直線運動', 20, 47, -19], ['平面運動', 48, 65, -47], ['力與運動', 66, 89, -65],
+      ['功與能量', 90, 121, -89], ['動量守恆及其應用', 122, 137, -121], ['流體的性質', 138, 165, -137], ['溫度與熱量', 166, 201, -165]
+    ];
+    const LAST = 201;
+    const image = document.querySelector('#book-page');
+    const sheet = document.querySelector('.book-sheet');
+    const size = document.querySelector('#book-size');
+    const pageNumber = () => Math.min(LAST, Math.max(1, parseInt(location.hash.slice(1), 10) || 1));
+    function show() {
+      const page = pageNumber();
+      const index = chapters.findIndex(([, first, last]) => page >= first && page <= last);
+      const [name, , , offset] = chapters[index];
+      document.title = `課本第 ${page} 頁｜物理 B 上`;
+      document.querySelector('#book-title').innerHTML = `課本第 ${page} 頁<small>第 ${index + 1} 章　${name}</small>`;
+      image.alt = `課本第 ${page} 頁`;
+      image.src = `assets/textbook/pages/${page}.webp`;
+      const pdf = document.querySelector('#book-pdf');
+      pdf.href = `assets/textbook/chapter-${index + 1}.pdf#page=${page + offset}`;
+      pdf.textContent = `開啟第 ${index + 1} 章課本 PDF（這一頁是 PDF 第 ${page + offset} 頁）`;
+      document.querySelector('[data-step="-1"]').disabled = page === 1;
+      document.querySelector('[data-step="1"]').disabled = page === LAST;
+      scrollTo(0, 0);
+    }
+    function step(change) {
+      const page = pageNumber() + change;
+      if (page < 1 || page > LAST) return;
+      history.replaceState(null, '', '#' + page);
+      show();
+    }
+    function resize() {
+      const large = sheet.classList.toggle('large');
+      size.textContent = large ? '縮小' : '放大';
+    }
+    document.querySelectorAll('[data-step]').forEach(button => button.addEventListener('click', () => step(Number(button.dataset.step))));
+    size.addEventListener('click', resize);
+    image.addEventListener('click', resize);
+    addEventListener('hashchange', show);
+    addEventListener('keydown', event => { if (event.key === 'ArrowLeft') step(-1); if (event.key === 'ArrowRight') step(1); });
+    show();
+  </script>
+</body>
+</html>
